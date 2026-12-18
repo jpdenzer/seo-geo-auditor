@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from statistics import median
 
 import httpx
 
 from auditors.crawler import Site
 from core.config import api_key, safe_error
-from core.models import FAIL, PASS, WARNING, Finding, not_tested
+from core.models import ESTIMATED, FAIL, PASS, WARNING, Finding, not_tested, ratio_finding
 
 CAT = "performance"
 PSI_URL = "https://www.googleapis.com/pagespeedonline/v5/runPagespeed"
@@ -62,7 +63,40 @@ def audit(site: Site, config: dict, cache=None, use_psi: bool = True) -> list[Fi
             "" if status == PASS else "Compress images, remove unused scripts, and lazy-load media below the fold."))
     else:
         findings.append(not_tested(*weight_args, "The home page was not rendered in a browser."))
+    findings.append(_minified(site))
     return findings + _pagespeed(site.home_url, cache, use_psi)
+
+
+COMMENT_LINE = re.compile(r"^\s*(//|/\*|\*)")
+
+
+def removable_share(text: str) -> float:
+    """Share of a script or style sheet that is indentation, blank lines or comment lines."""
+    lines = text.splitlines()
+    waste = sum(len(line) if COMMENT_LINE.match(line) or not line.strip() else len(line) - len(line.lstrip())
+                for line in lines) + len(lines)
+    return waste / max(1, len(text))
+
+
+def _minified(site: Site) -> Finding:
+    args = ("minified_assets", CAT, "Page size", "Minified scripts and styles")
+    files = {u: r for u, r in site.asset_checks.items()
+             if r.ok and not r.truncated and len(r.body) >= 2000
+             and ("javascript" in r.content_type or "css" in r.content_type)}
+    if not files:
+        return not_tested(*args, "No same-site script or style sheet of 2 kB or more was found.")
+    shares = {u: removable_share(r.text) for u, r in files.items()}
+    bad = sorted((u for u, share in shares.items() if share > 0.1), key=lambda u: -shares[u])
+    saving = sum(len(files[u].body) * shares[u] for u in bad) / 1000
+    detail = ""
+    if bad:
+        detail = (f"About {saving:.0f} kB of indentation and comments could be removed. Largest share: "
+                  f"{shares[bad[0]]:.0%} in {bad[0]}.")
+    finding = ratio_finding(*args, bad, len(files), unit="same-site scripts and style sheets of 2 kB or more",
+                            noun="look unminified", detail=detail, fail_ratio=1.0, max_status=WARNING,
+                            basis=ESTIMATED, recommendation="Serve minified copies, for example through your build "
+                                                            "tool or a caching plugin.")
+    return finding
 
 
 def _pagespeed(url: str, cache, enabled: bool) -> list[Finding]:

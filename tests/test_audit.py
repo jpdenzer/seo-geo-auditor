@@ -23,7 +23,9 @@ def by_id(audit):
     ("sitemap_urls_ok", FAIL), ("http_errors", FAIL), ("broken_internal_links", FAIL),
     ("broken_external_links", WARNING), ("redirects", WARNING), ("canonical", FAIL), ("indexability", PASS),
     ("structured_data_identity", FAIL), ("title_present", PASS), ("title_unique", FAIL), ("description_present", FAIL),
-    ("heading_order", WARNING), ("image_alt", FAIL), ("html_lang", WARNING),
+    ("heading_order", WARNING), ("sitemap_dates", WARNING), ("missing_pages", PASS), ("broken_images", FAIL),
+    ("nofollow_internal", WARNING), ("hreflang", FAIL), ("markdown_versions", WARNING), ("trust_pages", WARNING),
+    ("minified_assets", WARNING), ("image_alt", FAIL), ("html_lang", WARNING),
     ("ai_search_crawlers", FAIL), ("ai_training_crawlers", WARNING), ("ai_user_fetchers", PASS), ("llms_txt", WARNING),
     ("author_attribution", PASS), ("content_dates", PASS), ("entity_markup", PASS), ("raw_vs_rendered", NOT_TESTED),
     ("psi_performance", NOT_TESTED), ("google_positions", NOT_TESTED), ("ai_mentions", NOT_TESTED)])
@@ -114,6 +116,6 @@ def test_normalize():
 def test_sitemap_entities_are_not_expanded():
     body = (b'<!DOCTYPE urlset [<!ENTITY x SYSTEM "file:///etc/passwd">]>'
             b"<urlset><url><loc>https://a.test/&x;</loc></url></urlset>")
-    _, urls, _ = parse_sitemap(Response("https://a.test/sitemap.xml", status=200, body=body))
+    _, urls, _, _ = parse_sitemap(Response("https://a.test/sitemap.xml", status=200, body=body))
     assert not any("root:" in url for url in urls)
-    assert parse_sitemap(Response("u", status=200, body=b"<html>"))[2]
+    assert parse_sitemap(Response("u", status=200, body=b"<html>"))[3]

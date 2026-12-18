@@ -6,6 +6,7 @@ import gzip
 import io
 import json
 import re
+import secrets
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -142,6 +143,35 @@ class Page:
         return main_text(self.response.text)
 
     @cached_property
+    def hreflangs(self) -> list[tuple[str, str, str]]:
+        """(language code, absolute URL, href as written) for each hreflang annotation."""
+        return [((t.get("hreflang") or "").strip(), normalize(t.get("href") or "", self.url), t.get("href") or "")
+                for t in self.soup.find_all("link", hreflang=True)
+                if "alternate" in [r.lower() for r in (t.get("rel") or [])]]
+
+    @cached_property
+    def nofollow_links(self) -> list[str]:
+        """Followable-looking links that carry rel=nofollow."""
+        found = []
+        for tag in self.soup.find_all("a", href=True):
+            if "nofollow" in [r.lower() for r in (tag.get("rel") or [])]:
+                url = normalize(tag["href"], self.url)
+                if url:
+                    found.append(url)
+        return found
+
+    @cached_property
+    def image_urls(self) -> list[str]:
+        return [url for tag in self.soup.find_all("img")
+                if (url := normalize(tag.get("src") or tag.get("data-src") or "", self.url))]
+
+    @cached_property
+    def asset_urls(self) -> list[str]:
+        """Scripts and style sheets the page loads."""
+        tags = self.soup.select("script[src], link[rel~=stylesheet][href]")
+        return [url for t in tags if (url := normalize(t.get("src") or t.get("href"), self.url))]
+
+    @cached_property
     def json_ld(self) -> tuple[list[dict], list[str]]:
         """(flattened schema.org nodes, parse errors)."""
         nodes: list[dict] = []
@@ -195,6 +225,7 @@ class Sitemap:
     status: int
     kind: str = ""           # urlset or sitemapindex
     urls: list[str] = field(default_factory=list)
+    lastmods: list[str] = field(default_factory=list)  # one per URL; empty when absent
     error: str = ""
 
 
@@ -213,6 +244,12 @@ class Site:
     link_sources: dict[str, set[str]] = field(default_factory=dict)  # target -> pages linking to it
     link_checks: dict[str, Response] = field(default_factory=dict)
     unchecked_links: int = 0
+    image_sources: dict[str, set[str]] = field(default_factory=dict)  # image -> pages showing it
+    image_checks: dict[str, Response] = field(default_factory=dict)
+    unchecked_images: int = 0
+    asset_checks: dict[str, Response] = field(default_factory=dict)   # same-site scripts and styles
+    missing_page: Response | None = None                              # a URL that should not exist
+    markdown: dict[str, Response] = field(default_factory=dict)      # probes for Markdown versions
     blocked: list[str] = field(default_factory=list)      # disallowed for this crawler
     rendered: list = field(default_factory=list)
     queue_left: int = 0
@@ -251,27 +288,34 @@ class Site:
         return list(dict.fromkeys(u for s in self.sitemaps for u in s.urls))
 
 
-def parse_sitemap(response: Response) -> tuple[str, list[str], str]:
-    """Return (kind, locations, error). Entities and network access are disabled."""
+def parse_sitemap(response: Response) -> tuple[str, list[str], list[str], str]:
+    """Return (kind, locations, lastmods, error). Entities and network access are disabled."""
     body = response.body
     if body[:2] == b"\x1f\x8b":
         try:
             body = gzip.GzipFile(fileobj=io.BytesIO(body)).read(20_000_000)
         except (OSError, EOFError):
-            return "", [], "The gzip data is damaged"
+            return "", [], [], "The gzip data is damaged"
     if response.truncated:
-        return "", [], "The file is larger than this tool's size limit"
+        return "", [], [], "The file is larger than this tool's size limit"
     parser = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False, load_dtd=False)
     try:
         root = etree.fromstring(body, parser)
     except (etree.XMLSyntaxError, ValueError) as error:
-        return "", [], f"Not well-formed XML: {str(error)[:120]}"
+        return "", [], [], f"Not well-formed XML: {str(error)[:120]}"
     kind = etree.QName(root).localname
     if kind not in ("urlset", "sitemapindex"):
-        return "", [], f"Unexpected root element <{kind}>"
+        return "", [], [], f"Unexpected root element <{kind}>"
     entry = "url" if kind == "urlset" else "sitemap"
-    locations = [squash(loc.text or "") for loc in root.iterfind(f"{{*}}{entry}/{{*}}loc")]
-    return kind, locations, "" if len(locations) <= MAX_SITEMAP_URLS else "More than 50,000 URLs"
+    locations, lastmods = [], []
+    for item in root.iterfind(f"{{*}}{entry}"):
+        loc = item.find("{*}loc")
+        if loc is None:
+            continue
+        lastmod = item.find("{*}lastmod")
+        locations.append(squash(loc.text or ""))
+        lastmods.append(squash(lastmod.text or "") if lastmod is not None else "")
+    return kind, locations, lastmods, "" if len(locations) <= MAX_SITEMAP_URLS else "More than 50,000 URLs"
 
 
 def discover_sitemaps(site: Site, client: SafeClient) -> None:
@@ -293,9 +337,10 @@ def discover_sitemaps(site: Site, client: SafeClient) -> None:
             site.sitemaps.append(Sitemap(url, response.status,
                                          error=response.error or f"HTTP status {response.status}"))
             continue
-        kind, locations, error = parse_sitemap(response)
-        site.sitemaps.append(Sitemap(url, response.status, kind,
-                                     locations if kind == "urlset" else [], error))
+        kind, locations, lastmods, error = parse_sitemap(response)
+        is_urlset = kind == "urlset"
+        site.sitemaps.append(Sitemap(url, response.status, kind, locations if is_urlset else [],
+                                     lastmods if is_urlset else [], error))
         if kind == "sitemapindex":
             queue.extend(locations)
         guessed = guessed and not kind
@@ -361,9 +406,33 @@ def crawl(start_url: str, client: SafeClient, config: dict,
     # Pages reached through a redirect to another website are not part of this one.
     site.responses = [p for p in site.responses if site.is_internal(p.url) or not p.response.ok]
 
-    progress(0.6, "Checking links")
+    progress(0.6, "Checking links and images")
     check_links(site, client, options)
+    progress(0.75, "Checking scripts, styles and missing pages")
+    probe_site(site, client, options)
     return site
+
+
+def probe_site(site: Site, client: SafeClient, options: dict) -> None:
+    """Extra requests: a missing page, Markdown versions, and same-site scripts and styles."""
+    allow = site.robots.allowed
+    # A random path, so the answer cannot come from a real page or a cache.
+    site.missing_page = client.fetch(urljoin(site.home_url, f"/this-page-does-not-exist-{secrets.token_hex(6)}"),
+                                     accept="text/html,*/*;q=0.5", allow=allow)
+    site.markdown["negotiation"] = client.fetch(site.home_url, accept="text/markdown", allow=allow)
+    site.markdown["index.md"] = client.fetch(urljoin(site.home_url, "/index.md"), allow=allow)
+    home = site.home
+    if home and home.soup.head:
+        for tag in home.soup.head.find_all("link", href=True):
+            if ("alternate" in [r.lower() for r in (tag.get("rel") or [])]
+                    and (tag.get("type") or "").lower() in ("text/markdown", "text/x-markdown")):
+                target = normalize(tag["href"], home.url)
+                if target:
+                    site.markdown["link"] = client.fetch(target, allow=allow)
+                break
+    assets = list(dict.fromkeys(u for p in site.pages for u in p.asset_urls if site.is_internal(u)))
+    for url in assets[:options.get("max_asset_checks", 15)]:
+        site.asset_checks[url] = client.fetch(url, allow=allow)
 
 
 def check_links(site: Site, client: SafeClient, options: dict) -> None:
@@ -380,6 +449,13 @@ def check_links(site: Site, client: SafeClient, options: dict) -> None:
               + pending["external"][:options["max_external_link_checks"]])
     site.unchecked_links = len(pending["internal"]) + len(pending["external"]) - len(chosen)
 
+    for page in site.pages:
+        for url in page.image_urls:
+            site.image_sources.setdefault(url, set()).add(page.url)
+    images = [u for u in site.image_sources if u not in site.link_checks]
+    chosen += images[:options.get("max_image_checks", 60)]
+    site.unchecked_images = max(0, len(images) - options.get("max_image_checks", 60))
+
     def check(url: str) -> tuple[str, Response]:
         response = client.fetch(url, method="HEAD", allow=site.robots.allowed)
         if response.status in (400, 403, 404, 405, 501) or (
@@ -389,4 +465,12 @@ def check_links(site: Site, client: SafeClient, options: dict) -> None:
         return url, response
 
     with ThreadPoolExecutor(max_workers=6) as pool:  # pacing per host still applies
-        site.link_checks.update(pool.map(check, chosen))
+        results = dict(pool.map(check, chosen))
+    for url, response in results.items():
+        if url in site.link_sources:
+            site.link_checks[url] = response
+        if url in site.image_sources:
+            site.image_checks[url] = response
+    for url in site.image_sources:  # images that are also linked were checked as links
+        if url in site.link_checks:
+            site.image_checks[url] = site.link_checks[url]

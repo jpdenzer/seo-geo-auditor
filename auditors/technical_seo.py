@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 from auditors.crawler import Site, bare_host, node_types, normalize
-from core.models import FAIL, PASS, WARNING, Finding, not_tested, ratio_finding
+from core.models import FAIL, NOT_TESTED, PASS, WARNING, Finding, not_tested, ratio_finding
 
 CAT = "technical_seo"
+# W3C Datetime, the format the sitemap protocol requires for lastmod.
+W3C_DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?)?)?$")
+# BCP 47 as used by hreflang: language, optional script, optional region; or x-default.
+HREFLANG = re.compile(r"^(x-default|[a-z]{2,3}(-[a-z]{4})?(-([a-z]{2}|\d{3}))?)$", re.I)
+NOT_FOR_SEARCH = re.compile(r"/(wp-login|wp-admin|login|log-in|signin|sign-in|register|cart|checkout|account|feed)\b", re.I)
 EMAIL = re.compile(r"^([^@\s])[^@\s]*@([^@\s]+\.[^@\s]+)$")
 # Statuses that sites commonly send to automated clients even though the page works.
 UNVERIFIABLE = {401, 403, 405, 406, 429, 451, 503, 999}
@@ -18,9 +24,10 @@ def audit(site: Site, config: dict) -> list[Finding]:
     fail_ratio = config["scoring"]["fail_ratio"]
     return [f for f in (
         _https(site), _mixed_content(site, fail_ratio), _robots(site), *_sitemaps(site),
-        _http_errors(site, fail_ratio), *_links(site, fail_ratio), _redirects(site, fail_ratio),
-        _canonical(site, fail_ratio), _indexability(site), *_structured_data(site, fail_ratio),
-        _viewport(site, fail_ratio)) if f]
+        _sitemap_dates(site), _http_errors(site, fail_ratio), _missing_pages(site), *_links(site, fail_ratio),
+        _broken_images(site), _redirects(site, fail_ratio), _nofollow(site, fail_ratio),
+        _canonical(site, fail_ratio), _indexability(site), _hreflang(site, fail_ratio),
+        *_structured_data(site, fail_ratio), _viewport(site, fail_ratio)) if f]
 
 
 def _https(site: Site) -> Finding:
@@ -126,6 +133,63 @@ def _sitemaps(site: Site) -> list[Finding]:
     return findings
 
 
+def _sitemap_dates(site: Site) -> Finding:
+    args = ("sitemap_dates", CAT, "Crawling", "Sitemap dates")
+    entries = [(u, d) for s in site.sitemaps for u, d in zip(s.urls, s.lastmods)]
+    if not entries:
+        return not_tested(*args, "No sitemap with page entries was found.")
+    tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+    missing = [u for u, d in entries if not d]
+    malformed = [u for u, d in entries if d and not W3C_DATE.match(d)]
+    future = []
+    for url, value in entries:
+        if value and W3C_DATE.match(value):
+            if _parse_w3c(value) > tomorrow:
+                future.append(url)
+    dated = len(entries) - len(missing)
+    evidence = f"{dated} of {len(entries)} sitemap entries ({dated / len(entries):.0%}) have a last-modified date."
+    problems = []
+    if malformed:
+        example = next(d for u, d in entries if u == malformed[0])
+        problems.append(f"{len(malformed)} are not in W3C date format, for example “{example[:40]}”")
+    if future:
+        problems.append(f"{len(future)} lie in the future")
+    if problems:
+        evidence += " " + "; ".join(problems) + "."
+    bad = malformed + future
+    if bad or dated < len(entries) * 0.9:
+        return Finding(*args, WARNING, evidence,
+                       "Give every sitemap entry an accurate lastmod in W3C format, such as 2026-01-31. Search engines "
+                       "ignore dates they find unreliable.", urls=bad or missing,
+                       affected_ratio=len(bad or missing) / len(entries))
+    return Finding(*args, PASS, evidence)
+
+
+def _parse_w3c(value: str) -> datetime:
+    """Read a W3C Datetime of any precision; partial dates count from their first day."""
+    if "T" in value:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    year, month, day = (value.split("-") + ["01", "01"])[:3]
+    return datetime(int(year), int(month), int(day), tzinfo=timezone.utc)
+
+
+def _missing_pages(site: Site) -> Finding:
+    args = ("missing_pages", CAT, "Crawling", "Missing pages return 404")
+    probe = site.missing_page
+    if probe is None or not probe.status:
+        return not_tested(*args, f"The test URL could not be requested: {probe.error if probe else 'no attempt'}.")
+    where = f"{probe.url} (made up for this test)"
+    if probe.status in (404, 410):
+        return Finding(*args, PASS, f"{where} returned status {probe.status}.")
+    if probe.ok:
+        landed = f" after redirecting to {probe.final_url}" if probe.chain else ""
+        return Finding(*args, FAIL, f"{where} returned status 200{landed}. Search engines call this a soft 404 and "
+                                    "may index error pages or waste crawl time on them.",
+                       "Return status 404 for pages that do not exist, while still showing a helpful error page.")
+    return Finding(*args, WARNING, f"{where} returned status {probe.status} instead of 404.",
+                   "Return status 404, or 410 for pages removed on purpose.")
+
+
 def _http_errors(site: Site, fail_ratio: float) -> Finding:
     bad = [p.response.url for p in site.responses if p.response.status >= 400 or not p.response.status]
     codes = Counter(str(p.response.status or "no response") for p in site.responses
@@ -161,6 +225,84 @@ def _links(site: Site, fail_ratio: float) -> list[Finding]:
                                  "requests, timed out, or robots.txt disallows them.")
         findings.append(finding)
     return findings
+
+
+def _broken_images(site: Site) -> Finding:
+    args = ("broken_images", CAT, "Links", "Broken images")
+    checks = site.image_checks
+    verified = {u: r for u, r in checks.items() if r.status and r.status not in UNVERIFIABLE}
+    dead = {u for u, r in checks.items() if not r.status and "Could not resolve" in r.error}
+    bad = sorted([u for u, r in verified.items() if r.status >= 400] + list(dead))
+    detail = ""
+    if bad:
+        detail = (f"Example: {bad[0]} ({checks[bad[0]].status or 'host not found'}) on "
+                  f"{sorted(site.image_sources[bad[0]])[0]}.")
+    finding = ratio_finding(*args, bad, len(verified) + len(dead), unit="images", noun="are broken",
+                            fail_ratio=0.05, detail=detail, recommendation="Replace or remove these images.")
+    unclear = len(checks) - len(verified) - len(dead)
+    notes = []
+    if unclear:
+        notes.append(f"{unclear} could not be verified")
+    if site.unchecked_images:
+        notes.append(f"{site.unchecked_images} were not checked because of the image limit")
+    if notes and finding.status != NOT_TESTED:
+        finding.evidence += " " + "; ".join(notes).capitalize() + "."
+    return finding
+
+
+def _nofollow(site: Site, fail_ratio: float) -> Finding:
+    bad, example = [], ""
+    for page in site.pages:
+        targets = [u for u in page.nofollow_links if site.is_internal(u) and u != page.url
+                   and not NOT_FOR_SEARCH.search(u)]
+        if targets:
+            bad.append(page.url)
+            example = example or f"Example: {page.url} links to {targets[0]} with nofollow."
+    return ratio_finding("nofollow_internal", CAT, "Links", "Nofollow on internal links", bad, len(site.pages),
+                         noun="mark links to the site's own pages as nofollow", detail=example,
+                         fail_ratio=fail_ratio, max_status=WARNING,
+                         recommendation="Remove rel=nofollow from links to your own pages. It stops search engines "
+                                        "from following them. Login, cart and feed links are left out of this check.")
+
+
+def _hreflang(site: Site, fail_ratio: float) -> Finding:
+    args = ("hreflang", CAT, "Indexing", "Language versions (hreflang)")
+    pages = [p for p in site.indexable if p.hreflangs]
+    if not pages:
+        return not_tested(*args, "No page uses hreflang annotations, so there is nothing to check. That is normal for "
+                                 "a site in one language.",
+                          "Add hreflang only if you publish the same content in several languages or regions.")
+    by_url = {p.url: p for p in site.indexable}
+    status = {p.response.url: p.response for p in site.responses}
+    bad, reasons = [], Counter()
+    for page in pages:
+        problems = set()
+        codes: dict[str, set[str]] = {}
+        for code, url, written in page.hreflangs:
+            if not HREFLANG.match(code):
+                problems.add(f"invalid code “{code[:20]}”")
+            if not url or not written.lower().startswith(("http://", "https://")):
+                problems.add("relative or invalid URL")
+            codes.setdefault(code.lower(), set()).add(url)
+            known = status.get(url)
+            if known and (known.chain or not known.ok):
+                problems.add("pointing to a redirect or error")
+            target = by_url.get(url)
+            if target and url != page.url and target.hreflangs and \
+                    page.url not in {u for _, u, _ in target.hreflangs}:
+                problems.add("no return link")
+        if page.url not in {url for _, url, _ in page.hreflangs}:
+            problems.add("no link to itself")
+        if any(len(urls) > 1 for urls in codes.values()):
+            problems.add("one code for several URLs")
+        if problems:
+            bad.append(page.url)
+            reasons.update(problems)
+    return ratio_finding(*args, bad, len(pages), unit="pages with hreflang", noun="have an hreflang problem",
+                         fail_ratio=fail_ratio,
+                         detail="Problems: " + ", ".join(f"{r} ({n})" for r, n in reasons.most_common(4)) + "." if bad else "",
+                         recommendation="Use valid language codes such as en or en-GB, absolute URLs, a link to the "
+                                        "page itself, and matching return links on every language version.")
 
 
 def _redirects(site: Site, fail_ratio: float) -> Finding:

@@ -21,9 +21,9 @@ DATE_META = ("article:published_time", "article:modified_time", "date", "dc.date
 
 
 def audit(site: Site, config: dict) -> list[Finding]:
-    return [*_crawlers(site, config), _llms_txt(site), _rendering(site, config), _semantic(site, config),
+    return [*_crawlers(site, config), _llms_txt(site), _markdown(site), _rendering(site, config), _semantic(site, config),
             _extractability(site, config), _authors(site, config), _dates(site, config),
-            _entity(site), _citation_readiness(site, config)]
+            _entity(site), _trust_pages(site), _citation_readiness(site, config)]
 
 
 def crawler_access(site: Site, config: dict) -> list[dict]:
@@ -66,6 +66,39 @@ def _llms_txt(site: Site) -> Finding:
     return Finding(*args, WARNING, f"{response.url} {what}.",
                    "Optional: publish a short Markdown overview with links to your key pages. llms.txt is a "
                    "proposal, and major AI providers have not confirmed that they use it.")
+
+
+MARKDOWN_TYPES = ("text/markdown", "text/x-markdown", "text/plain")
+
+
+def _is_markdown(response) -> bool:
+    if not response or not response.ok or response.is_html or response.content_type not in MARKDOWN_TYPES:
+        return False
+    return response.content_type != "text/plain" or response.text.lstrip("\ufeff \n").startswith("#")
+
+
+def _markdown(site: Site) -> Finding:
+    args = ("markdown_versions", CAT, "AI access", "Markdown version for AI agents")
+    probes = site.markdown
+    if not probes:
+        return not_tested(*args, "The home page was not checked for a Markdown version.")
+    negotiation = probes.get("negotiation")
+    answers = {
+        "a request with Accept: text/markdown": _is_markdown(negotiation),
+        "a rel=alternate type=text/markdown link in the home page": _is_markdown(probes.get("link")),
+        "/index.md": _is_markdown(probes.get("index.md")),
+    }
+    found = [name for name, works in answers.items() if works]
+    missing = [name for name, works in answers.items() if not works]
+    if found:
+        evidence = "The home page has a Markdown version, offered through " + " and ".join(found) + "."
+        if answers["a request with Accept: text/markdown"] and "accept" not in negotiation.headers.get("vary", "").lower():
+            evidence += " The Markdown response does not send Vary: Accept, so a cache could serve it to browsers."
+        return Finding(*args, PASS, evidence)
+    return Finding(*args, WARNING, "No Markdown version was found. Checked: " + "; ".join(missing) + ".",
+                   "Optional: offer a Markdown copy of key pages, for example at /index.md, and answer "
+                   "Accept: text/markdown requests with it, sending Vary: Accept. This is an emerging convention, "
+                   "and major AI providers have not confirmed that they use it.")
 
 
 def _rendering(site: Site, config: dict) -> Finding:
@@ -191,6 +224,32 @@ def _entity(site: Site) -> Finding:
     links = linked[0]["sameAs"]
     count = len(links) if isinstance(links, list) else 1
     return Finding(*args, PASS, f"A Person or Organization is described with {count} sameAs link(s).")
+
+
+TRUST_PAGES = {
+    "About": re.compile(r"\babout\b|who we are|our story|über uns|a propos|acerca", re.I),
+    "Contact": re.compile(r"\bcontact|kontakt|contacto", re.I),
+    "Privacy": re.compile(r"\bprivacy|datenschutz|privacidad|confidentialit", re.I),
+}
+
+
+def _trust_pages(site: Site) -> Finding:
+    args = ("trust_pages", CAT, "Trust and citation", "About, contact and privacy pages")
+    home = site.home
+    if not home:
+        return not_tested(*args, "The home page could not be read.")
+    links = [(url, text) for url, text in home.links if site.is_internal(url)]
+    found = {name: next((url for url, text in links if pattern.search(text) or pattern.search(url.split("?")[0])), "")
+             for name, pattern in TRUST_PAGES.items()}
+    missing = [name for name, url in found.items() if not url]
+    present = ", ".join(f"{name} ({url})" for name, url in found.items() if url)
+    evidence = (f"The home page links to: {present}." if present else "The home page links to none of them.")
+    if missing:
+        evidence += f" No link found for: {', '.join(missing)}."
+    return Finding(*args, WARNING if missing else PASS, evidence + " Matched by link text and URL.",
+                   f"Link your {', '.join(missing)} page(s) from every page, for example in the footer. They show "
+                   "readers and AI systems who stands behind the site." if missing else "",
+                   basis=ESTIMATED, affected_ratio=len(missing) / len(TRUST_PAGES) if missing else 1.0)
 
 
 def _citation_readiness(site: Site, config: dict) -> Finding:

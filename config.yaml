@@ -14,6 +14,8 @@ crawler:
   max_redirects: 8
   max_internal_link_checks: 100
   max_external_link_checks: 40
+  max_image_checks: 60
+  max_asset_checks: 15
   max_rendered_pages: 3
   render_timeout_seconds: 30
 
@@ -47,10 +49,15 @@ scoring:
     sitemap_present: 5
     sitemap_valid: 4
     sitemap_urls_ok: 4
+    sitemap_dates: 2
     http_errors: 8
     broken_internal_links: 7
     broken_external_links: 3
     redirects: 3
+    nofollow_internal: 2
+    broken_images: 3
+    missing_pages: 3
+    hreflang: 3
     canonical: 6
     indexability: 9
     structured_data_valid: 4
@@ -75,6 +82,8 @@ scoring:
     ai_user_fetchers: 5
     ai_training_crawlers: 3
     llms_txt: 1
+    markdown_versions: 1
+    trust_pages: 2
     raw_vs_rendered: 9
     semantic_html: 5
     extractability: 7
@@ -86,6 +95,7 @@ scoring:
     response_time: 4
     html_size: 2
     page_weight: 4
+    minified_assets: 2
     psi_performance: 8
     core_web_vitals: 8
     # AI visibility

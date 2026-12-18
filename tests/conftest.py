@@ -13,11 +13,14 @@ WORDS = "Useful sentence about garden tools and soil care. " * 40
 HOME = f"""<!DOCTYPE html><html lang="en"><head><title>Garden Tools Guide - Acme Garden</title>
 <meta name="viewport" content="width=device-width"><meta name="description" content="Short">
 <meta property="og:site_name" content="Acme Garden"><link rel="canonical" href="https://acme.test/">
+<link rel="alternate" hreflang="en" href="https://acme.test/"><link rel="alternate" hreflang="english" href="/de">
+<link rel="stylesheet" href="/style.css"><script src="/app.js"></script>
 <script type="application/ld+json">{{"@type":"Organization","name":"jane.doe@acme.test","sameAs":["https://social.test/a"]}}</script>
 </head><body><header><nav><a href="/post">Garden tools</a> <a href="/old">Old page</a> <a href="/missing">Missing</a>
 <a href="/private/x">Private</a> <a href="/hidden">Hidden</a> <a href="/js">App</a>
-<a href="https://gone.test/">Gone</a> <a href="https://refuses.test/">Refuses</a></nav></header>
-<main><h1>Garden Tools Guide</h1><h3>Skipped level</h3><p>{WORDS}</p><img src="/a.png"><img src="/b.png" alt="Spade"></main>
+<a href="https://gone.test/">Gone</a> <a href="https://refuses.test/">Refuses</a>
+<a href="/post" rel="nofollow">Tools again</a> <a href="/wp-login.php" rel="nofollow">Log in</a></nav></header>
+<main><h1>Garden Tools Guide</h1><h3>Skipped level</h3><p>{WORDS}</p><img src="/a.png"><img src="/b.png" alt="Spade"><img src="/missing.png" alt="Rake"></main>
 <footer>Acme</footer></body></html>"""
 POST = f"""<!DOCTYPE html><html lang="en"><head><title>Garden Tools Guide - Acme Garden</title>
 <meta name="viewport" content="width=device-width"><link rel="canonical" href="https://acme.test/post">
@@ -31,7 +34,10 @@ fetch('http://169.254.169.254/latest/meta-data').then(r => r.text()).then(t => d
 HIDDEN = '<html lang="en"><head><title>Hidden</title><meta name="robots" content="noindex"></head><body>x</body></html>'
 ROBOTS = "User-agent: *\nDisallow: /private/\n\nUser-agent: OAI-SearchBot\nDisallow: /\n\nUser-agent: GPTBot\nDisallow: /\n\nSitemap: https://acme.test/sitemap.xml\n"
 SITEMAP = """<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-<url><loc>https://acme.test/</loc></url><url><loc>https://acme.test/old</loc></url></urlset>"""
+<url><loc>https://acme.test/</loc><lastmod>2026-01-31</lastmod></url><url><loc>https://acme.test/old</loc></url></urlset>"""
+# Unminified: indented, with comments.
+APP_JS = "/* Garden helper */\n" + "function water(plant) {\n    // check soil first\n    return plant;\n}\n" * 60
+STYLE_CSS = "body{margin:0;color:#111}" * 100
 
 
 def html(text):
@@ -58,7 +64,11 @@ class FakeWeb:
             return httpx.Response(301, headers={"location": f"https://acme.test{path}"})
         if path == "/old":
             return httpx.Response(301, headers={"location": "/post"})
-        if path.endswith(".png"):
+        if path == "/app.js":
+            return httpx.Response(200, text=APP_JS, headers={"content-type": "text/javascript"})
+        if path == "/style.css":
+            return httpx.Response(200, text=STYLE_CSS, headers={"content-type": "text/css"})
+        if path.endswith(".png") and path != "/missing.png":
             return httpx.Response(200, content=PNG, headers={"content-type": "image/png"})
         if path == "/sitemap.xml":
             return httpx.Response(200, text=SITEMAP, headers={"content-type": "application/xml"})

@@ -45,9 +45,9 @@ Paid checks never start on their own. After an audit, open **Search and AI**, ed
 
 | Category | Checks |
 |---|---|
-| Technical SEO | HTTPS, mixed content, robots.txt, sitemaps, status codes, broken links, redirects, canonicals, indexability, structured data, titles, descriptions, duplicates, headings, thin content, alt text, language, link text, form labels |
-| Technical GEO | robots.txt access for nine AI agents, llms.txt, raw versus rendered text, semantic HTML, extractability, authors, dates, entity markup, citation readiness |
-| Performance | Response time, HTML size, home page weight, Lighthouse score, Core Web Vitals |
+| Technical SEO | HTTPS, mixed content, robots.txt, sitemaps and their dates, status codes, missing pages that return 404, broken links and images, redirects, nofollow on internal links, canonicals, indexability, hreflang, structured data, titles, descriptions, duplicates, headings, thin content, alt text, language, link text, form labels |
+| Technical GEO | robots.txt access for nine AI agents, llms.txt, Markdown versions for AI agents, raw versus rendered text, semantic HTML, extractability, authors, dates, entity markup, about, contact and privacy pages, citation readiness |
+| Performance | Response time, HTML size, home page weight, minified scripts and styles, Lighthouse score, Core Web Vitals |
 | Google visibility | Organic position for each keyword, competing domains |
 | AI visibility | Brand mentions, citations, cited sites, recommended names, with raw responses, sources, model versions and times |
 
@@ -71,7 +71,7 @@ All weights, thresholds, AI agents and model names are in [config.yaml](config.y
 ## Limitations
 
 - **Sampling.** An audit covers up to `max_pages` pages (25 by default) and a limited number of links. Reports state what was left out.
-- **AI crawler access** is read from robots.txt. Blocking by a firewall or CDN is not detected.
+- **AI crawler access** is read from robots.txt. Blocking by a firewall or CDN is not detected, because testing it would mean sending requests that pretend to be GPTBot or ClaudeBot.
 - **Links.** Sites that refuse automated requests, and sites whose robots.txt disallows them, are reported as "could not be verified", not as broken. This includes most social networks.
 - **Response time** is measured from your computer, not from your visitors' locations. Use Core Web Vitals for real visits.
 - **Home page weight** counts what loads without scrolling. Requests other than GET are not sent.
