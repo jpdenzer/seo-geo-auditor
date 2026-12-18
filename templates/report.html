@@ -1,0 +1,147 @@
+{% macro badge(status) %}<span class="badge {{ status|lower|replace(' ', '-') }}"><b aria-hidden="true">{{ icons[status] }}</b> {{ status }}</span>{% endmacro %}
+{% macro link(url) %}{% if url|web_link %}<a href="{{ url|web_link }}" rel="nofollow noreferrer">{{ url }}</a>{% else %}{{ url }}{% endif %}{% endmacro %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Visibility audit: {{ audit.host }}</title>
+<style>
+:root { color-scheme: light; --ink:#191919; --muted:#5e5e5e; --line:#dedede; --accent:#1b64be; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 960px; padding: 40px 24px 64px; color: var(--ink); background: #fff;
+  font: 15px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif; }
+h1 { font-size: 30px; line-height: 1.2; margin: 0 0 4px; }
+h2 { font-size: 21px; margin: 44px 0 12px; padding-top: 14px; border-top: 2px solid var(--ink); }
+h3 { font-size: 16px; margin: 24px 0 8px; }
+p { margin: 0 0 12px; } a { color: var(--accent); overflow-wrap: anywhere; }
+.muted, .note { color: var(--muted); } .note { font-size: 13px; }
+.top { display: flex; gap: 32px; align-items: center; margin: 28px 0 8px; }
+.overall { flex: 0 0 150px; } .overall strong { display: block; font-size: 64px; line-height: 1; }
+.top .chart { flex: 1; min-width: 0; }
+.chart { width: 100%; height: auto; font: 13px system-ui, sans-serif; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; margin: 8px 0 16px; }
+th, td { text-align: left; vertical-align: top; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th { color: var(--muted); font-weight: 600; } td.num, th.num { text-align: right; white-space: nowrap; } .keep { white-space: nowrap; overflow-wrap: normal; }
+.badge { display: inline-block; white-space: nowrap; font-size: 12px; font-weight: 600; padding: 1px 9px 1px 7px;
+  border-radius: 10px; border: 1px solid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.pass { background: #e6f6e8; border-color: #0aac23; color: #05590f; }
+.warning { background: #fff4d9; border-color: #e0a010; color: #6b4a00; }
+.fail { background: #fde9e9; border-color: #dc3c3d; color: #93191a; }
+.not-tested { background: #f1f1f1; border-color: #b5b5b5; color: #4d4d4d; }
+.finding { padding: 12px 0; border-bottom: 1px solid var(--line); break-inside: avoid; }
+.finding header { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.finding header strong { font-size: 15px; } .finding header span:last-child { margin-left: auto; }
+.finding p { margin: 5px 0 0; } .finding ul { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; }
+.answer { padding: 12px 0; border-bottom: 1px solid var(--line); } .answer blockquote { margin: 6px 0; white-space: pre-wrap; }
+.legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; }
+@media (max-width: 640px) { .top { flex-direction: column; align-items: stretch; } table { display: block; overflow-x: auto; } }
+@media print { body { max-width: none; padding: 0; font-size: 11.5px; } table { font-size: 10.5px; } h2, h3 { break-after: avoid; }
+  tr { break-inside: avoid; } .finding header strong { font-size: 12.5px; } .note, .finding ul, .legend { font-size: 10px; } }
+</style>
+</head>
+<body>
+<h1>Visibility audit: {{ audit.host }}</h1>
+<p class="muted">{{ link(audit.url) }} · {{ audit.created_at|replace('T', ' ')|replace('+00:00', ' UTC') }} · {{ audit.crawl.pages_read }} pages read</p>
+
+<section class="top">
+  <div class="overall"><span class="muted">Overall score</span><strong>{{ scores.overall|points }}</strong><span class="muted">of 100</span></div>
+  {{ score_chart }}
+</section>
+<p class="note">The overall score is the weighted average of {{ scores.included|join(', ') }}.
+{% if scores.excluded %}Not tested, and therefore left out: {{ scores.excluded|join(', ') }}.{% endif %}</p>
+
+<h3>Checks by result</h3>
+<p class="legend">{% for status in statuses %}<span>{{ badge(status) }} {{ totals[status] }}</span>{% endfor %}</p>
+{{ status_chart }}
+
+<h2>Priorities</h2>
+{% if audit.recommendations %}
+<table>
+<thead><tr><th class="keep">Priority</th><th>Issue</th><th>What to do</th><th class="num">Possible gain</th></tr></thead>
+<tbody>{% for item in audit.recommendations %}
+<tr><td class="keep">{{ item.priority }}</td><td>{{ item.title }}<br><span class="note">{{ item.category }}</span></td><td>{{ item.action }}</td><td class="num">{{ item.gain }}</td></tr>
+{% endfor %}</tbody></table>
+<p class="note">Possible gain is the number of points the overall score would rise by if the check passed fully. It does not predict traffic.</p>
+{% else %}<p>No failing checks were found.</p>{% endif %}
+
+{% if comparison %}
+<h2>Changes since {{ comparison.since[:10] }}</h2>
+{% if not comparison.same_scope %}<p class="note">The two audits tested different categories or page limits, so their scores are not directly comparable.</p>{% endif %}
+<table><thead><tr><th>Category</th><th class="num">Change</th></tr></thead><tbody>
+{% for key, category in scores.categories.items() %}{% set delta = comparison.deltas[key] %}
+<tr><td>{{ category.label }}</td><td class="num">{{ 'n/a' if delta is none else '%+.1f'|format(delta) }}</td></tr>{% endfor %}
+</tbody></table>
+{% if comparison.changes %}<table><thead><tr><th>Check</th><th>Before</th><th>Now</th></tr></thead><tbody>
+{% for c in comparison.changes %}<tr><td>{{ c.title }}</td><td>{{ badge(c.before) }}</td><td>{{ badge(c.after) }}</td></tr>{% endfor %}
+</tbody></table>{% else %}<p>No check changed its result.</p>{% endif %}
+{% endif %}
+
+{% for key, label, findings in sections %}
+<h2>{{ label }}: {{ scores.categories[key].score|points }}</h2>
+{% for f in findings %}
+<article class="finding">
+  <header>{{ badge(f.status) }} <strong>{{ f.title }}</strong> <span class="note">{{ f.group }}{% if f.status != 'Not Tested' %} · {{ f.basis }}{% endif %}</span></header>
+  <p>{{ f.evidence }}</p>
+  {% if f.recommendation %}<p><b>{{ 'To test this' if f.status == 'Not Tested' else 'Fix' }}:</b> {{ f.recommendation }}</p>{% endif %}
+  {% if f.urls %}<ul>{% for url in f.urls[:5] %}<li>{{ link(url) }}</li>{% endfor %}{% if f.urls|length > 5 %}<li class="muted">and {{ f.urls|length - 5 }} more (see the CSV or JSON export)</li>{% endif %}</ul>{% endif %}
+</article>
+{% endfor %}
+
+{% if key == 'technical_geo' and audit.ai_crawlers %}
+<h3>AI agents in robots.txt</h3>
+<table><thead><tr><th>Agent</th><th>Operator</th><th>Purpose</th><th>Home page</th></tr></thead><tbody>
+{% for bot in audit.ai_crawlers %}<tr><td>{{ bot.token }}</td><td>{{ bot.operator }}</td><td>{{ bot.purpose }}</td><td>{{ 'Allowed' if bot.allowed else 'Blocked' }}</td></tr>{% endfor %}
+</tbody></table>
+{% endif %}
+
+{% if key == 'search_visibility' and competitor_chart %}
+<h3>Competing domains</h3>
+<p class="note">Number of tested keywords for which each domain appears in the top 10 organic results.</p>
+{{ competitor_chart }}
+{% endif %}
+
+{% if key == 'ai_visibility' and audit.ai.answers %}
+<h3>Other sites cited</h3>
+<p>{% for domain, count in audit.ai.cited_domains %}{{ domain }} ({{ count }}){{ ', ' if not loop.last }}{% else %}None.{% endfor %}</p>
+{% if audit.ai.competitor_mentions %}<h3>Competitor mentions</h3>
+<p>{% for name, count in audit.ai.competitor_mentions %}{{ name }}: {{ count }} of {{ audit.ai.answers|length }} answers{{ '; ' if not loop.last }}{% endfor %}</p>{% endif %}
+{% if audit.ai.named %}<h3>Names recommended in answers (estimated)</h3>
+<p>{% for name, count in audit.ai.named %}{{ name }} ({{ count }}){{ ', ' if not loop.last }}{% endfor %}</p>
+<p class="note">Picked out by formatting, so the list can include names that are not competitors.</p>{% endif %}
+<h3>Answers</h3>
+{% for a in audit.ai.answers %}
+<div class="answer"><strong>{{ a.question }}</strong>
+<p class="note">{{ a.provider }} · {{ a.model }} · {{ a.requested_at }} · brand {{ 'mentioned' if a.mentioned else 'not mentioned' }} · site {{ 'cited' if a.cited else 'not cited' }}{% if a.branded %} · names the brand, not scored{% endif %}</p>
+<blockquote>{{ a.text[:700] }}{{ '…' if a.text|length > 700 }}</blockquote>
+{% if a.sources %}<p class="note">Sources: {% for url in a.sources %}{{ link(url) }}{{ ', ' if not loop.last }}{% endfor %}</p>{% endif %}</div>
+{% endfor %}
+{% endif %}
+{% endfor %}
+
+<h2>Pages read</h2>
+<table><thead><tr><th>URL</th><th>Title</th><th class="num">Words</th><th class="num">Response</th><th>Indexable</th></tr></thead><tbody>
+{% for p in audit.crawl.pages %}<tr><td>{{ link(p.url) }}</td><td>{{ p.title }}</td><td class="num">{{ p.words }}</td><td class="num">{{ p.response_ms }} ms</td><td>{{ 'Yes' if p.indexable else 'No' }}</td></tr>{% endfor %}
+</tbody></table>
+
+<h2>Methodology</h2>
+<p><b>Collection.</b> The crawler started at the home page, followed internal links and sitemap entries, and obeyed robots.txt. It requested {{ audit.crawl.urls_requested }} URLs (limit {{ audit.settings.max_pages }}) and checked {{ audit.crawl.links_checked }} link targets. {{ audit.settings.rendered_pages }} page(s) were also rendered in a headless browser.</p>
+<p><b>Results.</b> Each check is a Pass, Warning, Fail or Not Tested, and states its evidence. “Measured” results were observed directly or returned by a named service. “Estimated” results come from a rule of thumb and need human judgment.</p>
+<p><b>Scoring.</b> A Pass earns {{ scoring.status_credit.pass }} points, a Warning {{ scoring.status_credit.warning }} and a Fail {{ scoring.status_credit.fail }}. Checks with their own 0–100 value use it instead. Each category is the weighted average of its tested checks, and the overall score is the weighted average of the tested categories. Untested checks never count as zero.</p>
+<table><thead><tr><th>Category</th><th class="num">Weight</th><th class="num">Score</th><th class="num">Share of checks tested, by weight</th></tr></thead><tbody>
+{% for c in scores.categories.values() %}<tr><td>{{ c.label }}</td><td class="num">{{ c.weight }}</td><td class="num">{{ c.score|points }}</td><td class="num">{{ '%.0f%%'|format(c.coverage * 100) }}</td></tr>{% endfor %}
+</tbody></table>
+
+<h2>Limitations</h2>
+<ul>
+{% if audit.crawl.urls_not_visited %}<li>{{ audit.crawl.urls_not_visited }} discovered URLs were not visited because of the page limit.</li>{% endif %}
+{% if audit.crawl.links_not_checked %}<li>{{ audit.crawl.links_not_checked }} link targets were not checked because of the link limit.</li>{% endif %}
+{% if audit.crawl.blocked_by_robots %}<li>{{ audit.crawl.blocked_by_robots }} URLs were skipped because robots.txt disallows them.</li>{% endif %}
+<li>AI crawler access is read from robots.txt. Blocking by a firewall or CDN is not detected.</li>
+<li>Response times were measured from one computer at one moment.</li>
+<li>Search positions and AI answers vary by place, time and user. They are samples, not fixed facts.</li>
+<li>Scores come from this tool's own configurable weights. They are not Google or AI provider scores and do not predict rankings.</li>
+</ul>
+</body>
+</html>

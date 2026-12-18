@@ -1,0 +1,13 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/*
+!data/.gitkeep
+reports/*
+!reports/.gitkeep
+# Example reports may belong to others; keep them local.
+references/*
+!references/.gitkeep
+*:Zone.Identifier

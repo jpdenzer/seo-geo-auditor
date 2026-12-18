@@ -1,0 +1,10 @@
+[server]
+# Only this computer can open the app. The Dockerfile overrides this.
+address = "localhost"
+headless = true
+
+[browser]
+gatherUsageStats = false
+
+[theme]
+primaryColor = "#257de0"

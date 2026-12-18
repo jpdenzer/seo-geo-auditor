@@ -1,0 +1,139 @@
+# SEO & GEO Visibility Auditor configuration.
+# API keys never belong here. Put them in .env (see .env.example).
+
+crawler:
+  # Sent with every request. Operators should add a contact URL of their own.
+  user_agent: "Mozilla/5.0 (compatible; SEOGEOVisibilityAuditor/0.1)"
+  robots_token: "SEOGEOVisibilityAuditor"   # the name matched against robots.txt
+  max_pages: 25
+  max_depth: 4
+  delay_seconds: 0.5            # minimum gap between requests to one host
+  max_crawl_delay_seconds: 30   # longest robots.txt Crawl-delay we will sit through
+  timeout_seconds: 20
+  max_response_bytes: 5000000
+  max_redirects: 8
+  max_internal_link_checks: 100
+  max_external_link_checks: 40
+  max_rendered_pages: 3
+  render_timeout_seconds: 30
+
+cache:
+  enabled: true
+  ttl_seconds: 3600
+
+storage:
+  database: data/audits.sqlite3
+
+scoring:
+  # Share of the overall score. Untested categories are left out and the rest
+  # are rescaled, so a missing API key never lowers (or raises) a score by itself.
+  category_weights:
+    technical_seo: 30
+    technical_geo: 25
+    performance: 15
+    search_visibility: 15
+    ai_visibility: 15
+  # Credit for each status. Checks with a measured 0-100 value use that instead.
+  status_credit: {pass: 100, warning: 50, fail: 0}
+  # Per-page checks: share of affected pages that turns a Warning into a Fail.
+  fail_ratio: 0.25
+  # Importance of each check within its category. Unlisted checks use the default.
+  default_check_weight: 3
+  check_weights:
+    # Technical SEO
+    https: 8
+    mixed_content: 4
+    robots_txt: 4
+    sitemap_present: 5
+    sitemap_valid: 4
+    sitemap_urls_ok: 4
+    http_errors: 8
+    broken_internal_links: 7
+    broken_external_links: 3
+    redirects: 3
+    canonical: 6
+    indexability: 9
+    structured_data_valid: 4
+    structured_data_identity: 2
+    viewport: 4
+    title_present: 8
+    title_length: 3
+    title_unique: 5
+    description_present: 5
+    description_length: 2
+    description_unique: 3
+    social_metadata: 2
+    h1: 5
+    heading_order: 2
+    thin_content: 4
+    image_alt: 5
+    html_lang: 3
+    link_text: 2
+    form_labels: 2
+    # Technical GEO
+    ai_search_crawlers: 10
+    ai_user_fetchers: 5
+    ai_training_crawlers: 3
+    llms_txt: 1
+    raw_vs_rendered: 9
+    semantic_html: 5
+    extractability: 7
+    author_attribution: 6
+    content_dates: 4
+    citation_readiness: 7
+    entity_markup: 6
+    # Performance
+    response_time: 4
+    html_size: 2
+    page_weight: 4
+    psi_performance: 8
+    core_web_vitals: 8
+    # AI visibility
+    ai_mentions: 6
+    ai_citations: 4
+  # Google visibility: points by best organic position for a keyword.
+  position_points:
+    - {max_position: 3, points: 100}
+    - {max_position: 10, points: 70}
+    - {max_position: 20, points: 35}
+
+thresholds:
+  title_length: [15, 65]
+  description_length: [50, 165]
+  thin_content_words: 150
+  response_time_ms: [600, 1500]       # warning above, fail above
+  html_size_kb: [250, 1000]
+  page_weight_kb: [2000, 5000]
+  rendered_only_text_ratio: [0.15, 0.50]
+  min_text_to_html_ratio: 0.05
+
+# purpose: search = feeds AI answers with links; user = fetches on a user's request;
+# training = model training. Only blocked search crawlers count as a Fail.
+ai_crawlers:
+  - {token: OAI-SearchBot, operator: OpenAI, purpose: search}
+  - {token: GPTBot, operator: OpenAI, purpose: training}
+  - {token: ChatGPT-User, operator: OpenAI, purpose: user}
+  - {token: Claude-SearchBot, operator: Anthropic, purpose: search}
+  - {token: ClaudeBot, operator: Anthropic, purpose: training}
+  - {token: Claude-User, operator: Anthropic, purpose: user}
+  - {token: PerplexityBot, operator: Perplexity, purpose: search}
+  - {token: Perplexity-User, operator: Perplexity, purpose: user}
+  # Google-Extended is a robots.txt control, not a crawler. It does not affect Google Search.
+  - {token: Google-Extended, operator: Google, purpose: training}
+
+search_visibility:
+  country: us
+  language: en
+  location: ""          # optional, e.g. "New York, New York, United States"
+  result_pages: 2       # 10 organic results per page; each page is one API call
+  max_keywords: 10
+
+ai_visibility:
+  max_questions: 6
+  max_searches_per_question: 3
+  max_output_tokens: 8000
+  # Search-enabled models. Change these as providers release new ones.
+  providers:
+    anthropic: {label: "Claude", model: claude-opus-5-5, key_env: ANTHROPIC_API_KEY}
+    openai: {label: "OpenAI", model: gpt-6.3-astra, key_env: OPENAI_API_KEY}
+    perplexity: {label: "Perplexity", model: sonar-pro, key_env: PERPLEXITY_API_KEY}
